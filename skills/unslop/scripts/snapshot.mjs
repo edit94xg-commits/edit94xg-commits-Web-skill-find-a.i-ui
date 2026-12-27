@@ -204,8 +204,13 @@ try {
     // Freeze the browser's selected image before removing responsive markup.
     const images = document.querySelectorAll("img");
     copy.querySelectorAll("img").forEach((node, index) => {
-      const selected = images[index].currentSrc;
-      if (selected) node.setAttribute("src", selected);
+      const image = images[index];
+      const { currentSrc, src } = image;
+      // Chromium can reuse another image's currentSrc when only the fragment differs.
+      const keepDeclaredFragment =
+        !image.srcset && image.parentElement?.localName !== "picture" &&
+        src !== currentSrc && src.split("#", 1)[0] === currentSrc.split("#", 1)[0];
+      if (currentSrc && !keepDeclaredFragment) node.setAttribute("src", currentSrc);
     });
     copy.querySelectorAll("script, noscript, link[rel='preload'], link[rel='modulepreload'], style").forEach((node) => node.remove());
     // The copy is written as UTF-8, so a page's own windows-1252 or

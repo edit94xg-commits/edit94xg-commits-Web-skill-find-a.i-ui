@@ -1,10 +1,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
+import { once } from "node:events";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { promisify } from "node:util";
 
 const script = join(dirname(fileURLToPath(import.meta.url)), "..", "skills", "unslop", "scripts", "snapshot.mjs");
 const USAGE = /usage: node snapshot\.mjs/;
@@ -263,4 +266,45 @@ test("inlining two fragments of one SVG keeps each reference distinct", (t) => {
   const html = readFileSync(out, "utf8");
   assert.match(html, /data:image\/svg\+xml;base64,[\w+/=]+#a"/);
   assert.match(html, /data:image\/svg\+xml;base64,[\w+/=]+#b"/);
+});
+
+test("static SVG images keep distinct fragments alongside responsive images", async (t) => {
+  const { dir } = fixture();
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="80" height="80">
+    <view id="a" viewBox="0 0 40 40"/>
+    <view id="b" viewBox="40 40 40 40"/>
+    <rect width="40" height="40" fill="green"/>
+    <rect x="40" y="40" width="40" height="40" fill="blue"/>
+  </svg>`;
+  const server = createServer((req, res) => {
+    if (req.url.endsWith(".svg")) {
+      res.setHeader("Content-Type", "image/svg+xml");
+      res.end(svg);
+    } else {
+      res.setHeader("Content-Type", "text/html; charset=utf-8");
+      res.end(`<!doctype html>
+        <img src="/sprite.svg#a">
+        <img src="/sprite.svg#b">
+        <img src="/responsive.svg#a" srcset="/responsive.svg#b 1x">
+        <picture>
+          <source srcset="/picture.svg#b">
+          <img src="/picture.svg#a">
+        </picture>`);
+    }
+  });
+  server.listen(0, "127.0.0.1");
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  await once(server, "listening");
+
+  const out = join(dir, "out.html");
+  try {
+    await promisify(execFile)(process.execPath, [script, `http://127.0.0.1:${server.address().port}/`, out], { timeout: 60_000 });
+  } catch (error) {
+    if (skipIfNoBrowser(t, error)) return;
+    throw error;
+  }
+
+  const html = readFileSync(out, "utf8");
+  const fragments = Array.from(html.matchAll(/<img src="data:image\/svg\+xml;base64,[\w+/=]+#([^"]+)"/g), (match) => match[1]);
+  assert.deepEqual(fragments, ["a", "b", "b", "b"]);
 });
